@@ -310,6 +310,12 @@ class CountingInput(io.BytesIO):
         self.bytes_read += len(chunk)
         return chunk
 
+    def readinto(self, buffer):
+        # Werkzeug 3 reads the body with readinto rather than read.
+        count = super().readinto(buffer)
+        self.bytes_read += count
+        return count
+
 
 def post_large_body(app, path, token=None):
     wsgi_input = CountingInput(LARGE_BODY)

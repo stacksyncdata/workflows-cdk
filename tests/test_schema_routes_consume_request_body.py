@@ -41,6 +41,12 @@ class CountingInput(io.BytesIO):
         self.bytes_read += len(chunk)
         return chunk
 
+    def readinto(self, buffer) -> int:
+        # Werkzeug 3 reads the body with readinto rather than read.
+        count = super().readinto(buffer)
+        self.bytes_read += count
+        return count
+
 
 @pytest.fixture
 def app_with_file_only_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Flask:

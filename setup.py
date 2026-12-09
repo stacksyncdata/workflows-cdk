@@ -13,12 +13,12 @@ setup(
     author_email="oliviero@stacksync.com",
     install_requires=[
         # Core dependencies
-        "flask",
-        "werkzeug==2.2",
-        "pyopenssl==24.1.0",
-        "flask-cors>=4.0.0",
+        "flask>=3.1,<3.2",
+        "werkzeug>=3.1,<3.2",
+        "pyopenssl>=26",
+        "flask-cors>=6,<7",
         "python-dotenv>=1.0.0",
-        "gunicorn==22.0.0",
+        "gunicorn==23.0.0",
         "sentry-sdk[Flask]>=2.44.0,<3.0.0",
         "pydantic>=2.0.0",
         "pyyaml>=6.0.0",

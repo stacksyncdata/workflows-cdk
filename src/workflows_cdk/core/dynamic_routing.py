@@ -1080,12 +1080,13 @@ class Router:
         self.configure_sentry(app)
         app.config.update(
             {
-                "JSON_SORT_KEYS": False,
                 "PROPAGATE_EXCEPTIONS": True,
                 **self.config,
                 **self.app_settings,
             }
         )
+        # Responses keep the key order the module built (Flask 2.3+ ignores the old JSON_SORT_KEYS config).
+        app.json.sort_keys = False
 
         # Configure components
         self.configure_logging(app)
