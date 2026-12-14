@@ -4,6 +4,7 @@ Centralized Sentry error handling for the Workflows CDK.
 
 import os
 import traceback
+from urllib.parse import parse_qsl
 import requests
 from typing import Optional
 from flask import Flask, request, current_app
@@ -113,8 +114,8 @@ def before_send(event, hint):
                     # Parse and add query parameters as tags
                     if isinstance(query_string, bytes):
                         query_string = query_string.decode()
-                    query_params = dict(item.split("=") for item in query_string.split("&") if "=" in item)
-                    for key, value in query_params.items():
+                    # parse_qsl splits each pair on its first "=" only: a base64 value keeps its "=" padding
+                    for key, value in parse_qsl(query_string, keep_blank_values=True):
                         event["tags"][f"query_{key}"] = str(value)
                 except Exception:
                     pass
