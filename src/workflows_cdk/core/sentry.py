@@ -21,8 +21,9 @@ def append_external_request_info(event, hint):
                 response = getattr(exception_value, "response", None)
                 if response is not None:
                     event.setdefault("extra", {})
+                    # Without the query string: its values can be credentials or customer data
                     event["extra"]["api_url"] = (
-                        response.url if hasattr(response, "url") else "Unknown URL"
+                        response.url.split("?")[0] if hasattr(response, "url") else "Unknown URL"
                     )
                     event["extra"]["http_status"] = response.status_code
                     # Never the response body or headers: they carry customer data and credentials
@@ -108,7 +109,9 @@ def before_send(event, hint):
             # Add request method and URL
             event["tags"]["http_method"] = str(request.get("method", "unknown"))
             # Without the query string: its values can be credentials or customer data
-            event["tags"]["request_url"] = str(request.get("url", "unknown")).split("?")[0]
+            request["url"] = str(request.get("url", "unknown")).split("?")[0]
+            request.pop("query_string", None)
+            event["tags"]["request_url"] = request["url"]
 
         # Extract route information from stack frames
         exception = event.get("exception", {})
