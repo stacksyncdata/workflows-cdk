@@ -8,6 +8,7 @@ import traceback
 import requests
 import sentry_sdk
 from flask import Flask
+from sentry_sdk.consts import DEFAULT_OPTIONS
 from sentry_sdk.integrations.flask import FlaskIntegration
 
 
@@ -177,6 +178,17 @@ def before_send(event, hint):
     return event
 
 
+def privacy_options() -> dict:
+    """Keep local variables and request bodies out of Sentry, under the option names of the installed SDK.
+
+    Modules pin different sentry-sdk versions (1.26.0 in most), and sentry_sdk.init raises on an
+    unknown option, so a wrong name stops every gunicorn worker from booting (prod incident 2026-12-16).
+    """
+    body_option = "max_request_body_size" if "max_request_body_size" in DEFAULT_OPTIONS else "request_bodies"
+    locals_option = "include_local_variables" if "include_local_variables" in DEFAULT_OPTIONS else "with_locals"
+    return {body_option: "never", locals_option: False, "send_default_pii": False}
+
+
 def init_sentry(app: Flask, dsn: str | None = None) -> None:
     """Initialize Sentry with the given configuration."""
     sentry_dsn = dsn or app.config.get("sentry_dsn")
@@ -198,12 +210,10 @@ def init_sentry(app: Flask, dsn: str | None = None) -> None:
         traces_sample_rate=1.0,
         profiles_sample_rate=1.0,
         before_send=before_send,
-        # Local variables, the request body and the exception messages hold customer data
-        include_local_variables=False,
-        max_request_body_size="never",
         attach_stacktrace=True,
-        send_default_pii=False,
         include_source_context=True,
         debug=False,
+        # Option names depend on the SDK version, so they cannot be written as literal keyword arguments
+        **privacy_options(),
     )
     app.logger.info("Sentry initialized successfully")
