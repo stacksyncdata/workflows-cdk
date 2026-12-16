@@ -167,14 +167,15 @@ def print_error(message: str) -> None:
 
 
 def capture_unexpected_error(error: Exception) -> None:
-    """Send an unexpected exception (a bug) to Sentry once and, outside prod, print its traceback."""
+    """Send an unexpected exception (a bug) to Sentry once and, outside prod, print its type and stack frames."""
     try:
         sentry_sdk.capture_exception(error)
     except Exception as sentry_error:
-        print_error(f"Error capturing exception in Sentry: {sentry_error}")
+        print_error(f"Error capturing exception in Sentry: {type(sentry_error).__name__}")
 
     # print, not a logger: Sentry's LoggingIntegration would turn logger.error into a second event
-    print_error("".join(traceback.format_exception(type(error), error, error.__traceback__)))
+    # Frames only, never the message: an HTTP or database error can embed the response body or the values
+    print_error(f"{type(error).__name__}\n{''.join(traceback.format_tb(error.__traceback__))}")
 
 
 def wrap_route_handler(handler: Callable) -> Callable:
@@ -200,11 +201,11 @@ def wrap_route_handler(handler: Callable) -> Callable:
         except ManagedError as managed_error:
             # Raised on purpose to show the user a message (missing connection, invalid input,
             # upstream refusal or quota): not a bug, so it is logged and never sent to Sentry.
+            # Status and error type only: the message and metadata can embed upstream response data
             logger.warning(
-                "Managed error (status %s): %s",
+                "Managed error (status %s, type %s)",
                 managed_error.status_code,
-                managed_error,
-                extra={"metadata": managed_error.metadata},
+                (managed_error.metadata or {}).get("type"),
             )
             raise
         except ValueError as validation_error:
@@ -761,10 +762,7 @@ class Router:
                     data={"app_settings": self.app_settings, "modules": modules_list}
                 )
             except Exception as error:
-                import traceback
-
-                print(traceback.format_exc())
-                print_error(f"Error retrieving app config: {error}")
+                print_error(f"Error retrieving app config: {type(error).__name__}")
                 return Response.error(error)
 
         @app.route("/modules-list", methods=["GET"])
@@ -789,7 +787,7 @@ class Router:
 
                 return Response.success(data={"modules": clean_modules})
             except Exception as error:
-                print_error(f"Error retrieving modules list: {error}")
+                print_error(f"Error retrieving modules list: {type(error).__name__}")
                 return Response.error(
                     error=f"Failed to retrieve modules list: {str(error)}",
                     status_code=500,
@@ -808,10 +806,7 @@ class Router:
                     data={"endpoints": serializable_routes, "route_files": routes_info}
                 )
             except Exception as error:
-                import traceback
-
-                print(traceback.format_exc())
-                print_error(f"Error retrieving routes list: {error}")
+                print_error(f"Error retrieving routes list: {type(error).__name__}")
                 return Response.error(error)
 
     def register_schema_routes(self, app: Flask) -> None:
@@ -970,7 +965,7 @@ class Router:
                 )
         except Exception as e:
             # Log and return error
-            print_error(f"Error handling dynamic schema for {dynamic_path}: {e}")
+            print_error(f"Error handling dynamic schema for {dynamic_path}: {type(e).__name__}")
             return Response.error(
                 error=ManagedError(
                     error=e, metadata={"dynamic_path": dynamic_path}, status_code=500

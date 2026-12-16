@@ -4,7 +4,6 @@ Centralized Sentry error handling for the Workflows CDK.
 
 import os
 import traceback
-from urllib.parse import parse_qsl
 
 import requests
 import sentry_sdk
@@ -26,10 +25,9 @@ def append_external_request_info(event, hint):
                         response.url if hasattr(response, "url") else "Unknown URL"
                     )
                     event["extra"]["http_status"] = response.status_code
-                    event["extra"]["response_body"] = response.text
-                    event["extra"]["headers"] = dict(response.headers)
+                    # Never the response body or headers: they carry customer data and credentials
     except Exception as e:
-        print(f"Error appending request info: {e}")
+        print(f"Error appending request info: {type(e).__name__}")
     return event
 
 
@@ -71,7 +69,7 @@ def append_path_params(event, hint):
                 event["tags"][key] = value
 
     except Exception as e:
-        print(f"Error appending path params: {e}")
+        print(f"Error appending path params: {type(e).__name__}")
     return event
 
 
@@ -94,7 +92,7 @@ def before_send(event, hint):
             # Add exception details to event context
             event.setdefault("extra", {})
             event["extra"]["exception_type"] = str(exception_type.__name__)
-            event["extra"]["exception_value"] = str(exception_value)
+            # The message is left out: an HTTP or database error can embed the response body or the values
 
             # Extract and add traceback information
             if hasattr(exception_value, "__traceback__"):
@@ -109,26 +107,16 @@ def before_send(event, hint):
         if request:
             # Add request method and URL
             event["tags"]["http_method"] = str(request.get("method", "unknown"))
-            event["tags"]["request_url"] = str(request.get("url", "unknown"))
-
-            # Process query parameters
-            query_string = request.get("query_string", "")
-            if query_string:
-                try:
-                    # Parse and add query parameters as tags
-                    if isinstance(query_string, bytes):
-                        query_string = query_string.decode()
-                    # parse_qsl splits each pair on its first "=" only: a base64 value keeps its "=" padding
-                    for key, value in parse_qsl(query_string, keep_blank_values=True):
-                        event["tags"][f"query_{key}"] = str(value)
-                except Exception:
-                    pass
+            # Without the query string: its values can be credentials or customer data
+            event["tags"]["request_url"] = str(request.get("url", "unknown")).split("?")[0]
 
         # Extract route information from stack frames
         exception = event.get("exception", {})
         values = exception.get("values", [])
 
         for value in values:
+            # Drop the exception message (it can embed customer data); the type and stack trace remain
+            value["value"] = ""
             frames = value.get("stacktrace", {}).get("frames", [])
 
             for frame in frames:
@@ -156,7 +144,7 @@ def before_send(event, hint):
 
     except Exception as e:
         # Log error but don't block event sending
-        print(f"Error in before_send: {e}")
+        print(f"Error in before_send: {type(e).__name__}")
 
     return event
 
@@ -182,7 +170,9 @@ def init_sentry(app: Flask, dsn: str | None = None) -> None:
         traces_sample_rate=1.0,
         profiles_sample_rate=1.0,
         before_send=before_send,
-        include_local_variables=True,
+        # Local variables, the request body and the exception messages hold customer data
+        include_local_variables=False,
+        max_request_body_size="never",
         attach_stacktrace=True,
         send_default_pii=False,
         include_source_context=True,
