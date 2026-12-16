@@ -36,7 +36,7 @@ def append_path_params(event, hint):
     """Add path parameters to the event."""
     try:
         event.setdefault("tags", {})
-        request = event.get("request", {})
+        request = event.get("request") or {}
         path = request.get("url", "")
         if path:
             # Remove query parameters and protocol
@@ -74,6 +74,24 @@ def append_path_params(event, hint):
     return event
 
 
+REDACTED_MESSAGE = "[message removed: it can contain customer data]"
+# Breadcrumb data fields that never hold customer data; everything else is dropped
+SAFE_BREADCRUMB_DATA_KEYS = ("method", "status_code", "reason")
+
+
+def scrub_breadcrumbs(event):
+    """Keep each breadcrumb's category, level and type, its URL without the query string, and status fields."""
+    breadcrumbs = event.get("breadcrumbs")
+    breadcrumb_list = breadcrumbs.get("values", []) if isinstance(breadcrumbs, dict) else breadcrumbs or []
+    for breadcrumb in breadcrumb_list:
+        breadcrumb.pop("message", None)
+        breadcrumb_data = breadcrumb.get("data") or {}
+        scrubbed_data = {key: breadcrumb_data[key] for key in SAFE_BREADCRUMB_DATA_KEYS if key in breadcrumb_data}
+        if "url" in breadcrumb_data:
+            scrubbed_data["url"] = str(breadcrumb_data["url"]).split("?")[0]
+        breadcrumb["data"] = scrubbed_data
+
+
 def before_send(event, hint):
     """Process and enrich Sentry events before sending.
 
@@ -100,11 +118,18 @@ def before_send(event, hint):
                 tb_summary = "".join(traceback.format_tb(exception_value.__traceback__))
                 event["extra"]["traceback_summary"] = str(tb_summary)
 
+        # Log and capture_message text is usually an f-string with data: keep only that a message existed
+        if event.get("logentry"):
+            event["logentry"] = {"message": REDACTED_MESSAGE}
+        if event.get("message"):
+            event["message"] = REDACTED_MESSAGE
+        scrub_breadcrumbs(event)
+
         # Initialize tags if not present
         event.setdefault("tags", {})
 
         # Extract request information if available
-        request = event.get("request", {})
+        request = event.get("request") or {}
         if request:
             # Add request method and URL
             event["tags"]["http_method"] = str(request.get("method", "unknown"))
@@ -114,8 +139,7 @@ def before_send(event, hint):
             event["tags"]["request_url"] = request["url"]
 
         # Extract route information from stack frames
-        exception = event.get("exception", {})
-        values = exception.get("values", [])
+        values = (event.get("exception") or {}).get("values") or []
 
         for value in values:
             # Drop the exception message (it can embed customer data); the type and stack trace remain
@@ -146,8 +170,9 @@ def before_send(event, hint):
         event = append_path_params(event, hint)
 
     except Exception as e:
-        # Log error but don't block event sending
-        print(f"Error in before_send: {type(e).__name__}")
+        # Fail closed: an event that could not be scrubbed may still carry customer data, so drop it
+        print(f"Error in before_send, event dropped: {type(e).__name__}")
+        return None
 
     return event
 
