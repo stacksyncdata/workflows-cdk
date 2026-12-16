@@ -79,7 +79,7 @@ def read_regional_variables() -> Dict[str, Optional[str]]:
     try:
         return dotenv_values(path)
     except Exception as error:
-        logger.warning(f"Module authentication: the regional variables file could not be read: {error}")
+        logger.warning(f"Module authentication: the regional variables file could not be read: {type(error).__name__}")
         return {}
 
 
@@ -94,7 +94,7 @@ def drain_request_body() -> None:
         while request.stream.read(64 * 1024):
             pass
     except Exception as error:
-        logger.warning(f"Module authentication: the refused request's body could not be read: {error}")
+        logger.warning(f"Module authentication: the refused request's body could not be read: {type(error).__name__}")
 
 
 class ModuleAuthenticator:
@@ -161,9 +161,9 @@ class ModuleAuthenticator:
                     self.key_set_fetched_at = time.monotonic()
                 except Exception as error:
                     if self.key_set is None:
-                        raise VerificationUnavailableError(f"Auth0's key set could not be fetched: {error}") from error
+                        raise VerificationUnavailableError(f"Auth0's key set could not be fetched: {type(error).__name__}") from error
                     # Auth0 unreachable: the last key set stays in use
-                    logger.warning(f"Module authentication: Auth0's key set could not be refreshed: {error}")
+                    logger.warning(f"Module authentication: Auth0's key set could not be refreshed: {type(error).__name__}")
             if self.key_set is None:
                 raise VerificationUnavailableError("Auth0's key set could not be fetched; the next attempt waits out the interval")
             if time.monotonic() - self.key_set_fetched_at > JWKS_MAX_STALE_SECONDS:
