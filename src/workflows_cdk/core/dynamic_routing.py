@@ -621,6 +621,12 @@ class Router:
             ):
                 self.modules_list.append(module)
 
+        if not routes_info and not module_list:
+            # a renamed or missing routes directory: the connector would serve none of its modules
+            logger.error(f"No module found under {self.routes_directory}")
+            self.route_module_failures.append(
+                failed_check("route_modules", f"no module found under {self.routes_directory}")
+            )
         if not routes_info:
             return
 
