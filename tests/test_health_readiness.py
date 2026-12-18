@@ -92,3 +92,13 @@ def test_a_missing_deploy_variable_answers_503_on_cloud_run_only(connector_direc
     assert data["failed_checks"] == [{"check": "runtime_configuration", "reason": f"{missing_variable} is not set"}]
     assert SECRET_VALUE not in body
 
+
+
+def test_a_schema_only_connector_is_healthy(connector_directory):
+    """Why: a module with only a schema.json is served by register_schema_routes, so the "no module" check must
+    not block it (Greptile found it did). Covers the schema-only shape alone, which the template connector (it
+    has a route.py) cannot. Add no more: an empty routes directory is the 503 test above."""
+    (connector_directory.path / "src" / "modules" / "greet" / "v1" / "route.py").unlink()
+    client = build_connector()[0]
+    assert client.get("/greet/v1/schema").status_code == 200
+    assert health_of(client)[:2] == (200, {"status": "healthy"})

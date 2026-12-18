@@ -621,8 +621,10 @@ class Router:
             ):
                 self.modules_list.append(module)
 
-        if not routes_info and not module_list:
-            # a renamed or missing routes directory: the connector would serve none of its modules
+        routes_directory_path = os.path.join(current_working_directory, self.routes_directory)
+        if not routes_info and not module_list and not find_schema_paths(routes_directory_path):
+            # a renamed or missing routes directory: the connector would serve none of its modules (a schema.json
+            # alone is a module: register_schema_routes serves it)
             logger.error(f"No module found under {self.routes_directory}")
             self.route_module_failures.append(
                 failed_check("route_modules", f"no module found under {self.routes_directory}")
