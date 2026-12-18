@@ -27,6 +27,7 @@ from flask_cors import CORS
 
 from .errors import ManagedError
 from .get_environment import get_environment
+from .health import FailedCheck, describe_error, failed_check, runtime_configuration_failures
 from .homepage_template import get_homepage_template
 from .module_authentication import ModuleAuthenticator
 from .module_metadata import generate_module_metadata
@@ -37,16 +38,23 @@ from .validation import validate_request
 logger = logging.getLogger(__name__)
 
 
-def load_app_config(app_dir: str) -> dict[str, Any]:
-    """Load app config with proper file handle cleanup."""
+APP_CONFIG_ERRORS = (yaml.YAMLError, OSError, ValueError)
+
+
+def read_app_config(app_dir: str) -> dict[str, Any]:
+    """Read app_config.yaml (an empty config when there is none), raising one of APP_CONFIG_ERRORS when unreadable."""
     config_path = os.path.join(app_dir, "app_config.yaml")
     if not os.path.exists(config_path):
         return {}
+    with open(config_path, "r") as f:
+        return yaml.safe_load(f) or {}
 
+
+def load_app_config(app_dir: str) -> dict[str, Any]:
+    """Load app config with proper file handle cleanup, an empty config when it cannot be read."""
     try:
-        with open(config_path, "r") as f:
-            return yaml.safe_load(f) or {}
-    except (yaml.YAMLError, OSError, ValueError):
+        return read_app_config(app_dir)
+    except APP_CONFIG_ERRORS:
         return {}
 
 
@@ -259,6 +267,9 @@ class Router:
         self.context_endpoints: set[str] = set()
         # list to store module metadata
         self.modules_list: list[dict[str, Any]] = []
+        # What failed while the app loaded, answered by /health (see failed_health_checks)
+        self.app_config_failures: list[FailedCheck] = []
+        self.route_module_failures: list[FailedCheck] = []
         # Flask application instance
         self.app: Flask | None = None
         self._router_instance = self
@@ -598,6 +609,7 @@ class Router:
         In serverless, this grows with each container reuse.
         """
         current_working_directory = os.getcwd()
+        self.route_module_failures = []
 
         # Collect route info without any imports first
         routes_info, module_list = self._collect_route_information()
@@ -641,6 +653,7 @@ class Router:
                             module_name, str(route_file_path)
                         )
                         if module_spec is None or module_spec.loader is None:
+                            self._record_route_module_failure(route_file_path, "no loader for the file")
                             continue
 
                         # Create the module and set up its environment
@@ -670,6 +683,8 @@ class Router:
                             sys.path.remove(route_parent_directory)
 
                     except Exception as error:
+                        self._record_route_module_failure(route_file_path, describe_error(error))
+                        # the full message, which can quote values, is printed outside prod only, as before
                         print_error(
                             f"Error while processing route file {route_file_path}: {error}"
                         )
@@ -684,6 +699,26 @@ class Router:
                 # Remove the project root from sys.path
                 if current_working_directory in sys.path:
                     sys.path.remove(current_working_directory)
+
+    def _record_route_module_failure(self, route_file_path: Any, reason: str) -> None:
+        """Remember a route file that could not be loaded, for /health, and log it in every environment."""
+        relative_path = os.path.relpath(str(route_file_path), os.getcwd())
+        # its routes are missing (404): an error, not a warning, so a broken module is seen in prod logs and Sentry
+        logger.error(f"Route file {relative_path} could not be loaded: {reason}")
+        self.route_module_failures.append(failed_check(f"route_module:{relative_path}", reason))
+
+    def failed_health_checks(self) -> list[FailedCheck]:
+        """
+        Run every readiness check /health answers with; a new check is added here.
+
+        Returns:
+            The failed checks, empty when the connector loaded completely.
+        """
+        return [
+            *self.app_config_failures,
+            *self.route_module_failures,
+            *runtime_configuration_failures(),
+        ]
 
     def register_error_handlers(self, app: Flask) -> None:
         """Register error handlers for the application."""
@@ -729,6 +764,9 @@ class Router:
 
         @app.route("/health", methods=["GET"])
         def health_check():
+            failed_checks = self.failed_health_checks()
+            if failed_checks:
+                return Response(data={"status": "unhealthy", "failed_checks": failed_checks}, status_code=503)
             return Response.success(data={"status": "healthy"})
 
         @app.route("/context", methods=["GET"])
@@ -1068,7 +1106,7 @@ class Router:
 
         self.clear_accumulated_data()
 
-        self.app_config = load_app_config(os.getcwd())
+        self.app_config = self._read_app_config_or_record_failure()
         self.refresh_app_config_variables(self.app_config)
 
         # Update Flask configuration
@@ -1139,6 +1177,16 @@ class Router:
                 print(
                     f"Registered route: {route['path']} with methods {route['methods']}"
                 )
+
+    def _read_app_config_or_record_failure(self) -> dict[str, Any]:
+        """Read app_config.yaml; an unreadable one is recorded for /health and the defaults are used, as before."""
+        self.app_config_failures = []
+        try:
+            return read_app_config(os.getcwd())
+        except APP_CONFIG_ERRORS as error:
+            logger.error(f"app_config.yaml could not be read: {describe_error(error)}")
+            self.app_config_failures = [failed_check("app_config", describe_error(error))]
+            return {}
 
     def register_module_authentication(self, app: Flask) -> None:
         """Check the workflows modules token of each call to a route this router registered.
