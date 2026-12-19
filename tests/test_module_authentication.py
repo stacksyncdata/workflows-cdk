@@ -24,7 +24,12 @@ AUTH0_DOMAIN = "auth.stacksync.com"
 AUTH0_AUDIENCE = "https://workflows-modules-prod/api"
 SIGNING_KEY = JsonWebKey.generate_key("RSA", 2048, is_private=True, options={"kid": "signing-key"})
 OTHER_KEY = JsonWebKey.generate_key("RSA", 2048, is_private=True, options={"kid": "other-key"})
-MODULE_ROUTES = [("POST", "/greet/v1/execute"), ("POST", "/greet/v1/content"), ("GET", "/greet/v1/schema"), ("POST", "/greet/v1/schema")]
+MODULE_ROUTES = [
+    ("POST", "/greet/v1/execute"), ("POST", "/greet/v1/content"), ("GET", "/greet/v1/schema"), ("POST", "/greet/v1/schema"),
+    ("POST", "/greet/v1/module"), ("POST", "/greet/v1/edges"),
+]
+# every route kind the contract names: execute, content, schema, module, edges
+ROUTE_KINDS = ["execute", "content", "schema", "module", "edges"]
 CORE_ROUTES = ["/", "/health", "/app-config", "/modules-list", "/routes", "/context", "/greet/v1/context"]
 
 ROUTE_FILE = """
@@ -45,6 +50,16 @@ def content():
 @router.route("/schema", methods=["GET", "POST"])
 def schema():
     return {"ran": "schema"}
+
+
+@router.route("/module", methods=["POST"])
+def module():
+    return {"ran": "module"}
+
+
+@router.route("/edges", methods=["POST"])
+def edges():
+    return {"ran": "edges"}
 """
 
 
@@ -98,16 +113,82 @@ def call(client, method, path, token=None):
     return client.open(path, method=method, json={"data": {}}, headers=headers)
 
 
-@pytest.mark.parametrize("mode", [None, "off"])
-def test_off_runs_every_route_without_a_token_as_before(connector_directory, monkeypatch, mode):
-    if mode:
-        monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", mode)
+def test_an_explicit_off_runs_every_route_without_a_token_as_before(connector_directory, monkeypatch):
+    """
+    Why: `off` is the opt-out the cdk-deployment-service sets for private apps; the new enforce default must not
+    swallow it. Covers: the explicit value only (the unset default is tested below as enforce), checking that no hook
+    is installed, every guarded route answers 200 and Auth0 is never contacted. Nothing more: the other modes and
+    the exempt routes have their own tests.
+    """
+    monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", "off")
     client, router = build_connector()
 
     assert router.app.before_request_funcs.get(None) in (None, [])
     for method, path in MODULE_ROUTES:
         assert call(client, method, path).status_code == 200, path
     assert connector_directory.key_set_fetches == []
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+@pytest.mark.parametrize("method, path", MODULE_ROUTES)
+def test_without_a_mode_every_module_route_refuses_a_call_without_a_token(connector_directory, monkeypatch, method, path, value):
+    """
+    Why: the default must be enforce, so a forgotten setting never leaves a module open (the incident behind this
+    PR). Covers: unset, empty and blank values on each route kind (execute, content, schema GET and POST, module,
+    edges), with 401 and a token-bearing call still passing. Nothing more: the 401 body and the token variants are
+    covered by the explicit-enforce test.
+    """
+    if value is not None:
+        monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", value)
+    client, _ = build_connector()
+
+    assert call(client, method, path).status_code == 401
+    assert call(client, method, path, token=mint_token()).status_code == 200
+
+
+@pytest.mark.parametrize("mode", [None, "", "enforce", "log", "off", "typo"])
+def test_the_exempt_routes_stay_open_in_every_mode(connector_directory, monkeypatch, mode):
+    """
+    Why: the health checks and the module list must answer without a token whatever the mode, or Cloud Run
+    probes and the engine's discovery break when the default flips to enforce. Covers: each exempt route in all
+    modes, including the unset default and a typo. Nothing more: the connector's own routes and OPTIONS are
+    covered by the explicit-enforce test.
+    """
+    if mode is not None:
+        monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", mode)
+    client, _ = build_connector()
+
+    # not 401/503: /routes answers 500 on any connector whose routes were discovered (a PosixPath in its JSON)
+    for path in ["/", "/health", "/app-config", "/modules-list", "/routes", "/context", "/greet/v1/context"]:
+        assert client.get(path).status_code not in (401, 503), path
+
+
+@pytest.mark.parametrize("typo", ["enforced", "ENFORCE_ME", "true", "0", "disabled"])
+def test_a_mode_typo_enforces_and_logs_a_warning(connector_directory, monkeypatch, caplog, typo):
+    """
+    Why: a typo of `off` or `log` (or a made-up value) must fail closed, never open a module. Covers: the
+    behaviour through real HTTP calls (401, valid token still 200) and the warning naming the bad value. Nothing
+    more: the accepted spellings and case are covered below.
+    """
+    monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", typo)
+    with caplog.at_level(logging.WARNING, logger=module_authentication.__name__):
+        client, _ = build_connector()
+
+    assert any("unknown" in record.getMessage() and repr(typo.lower()) in record.getMessage() for record in caplog.records)
+    assert call(client, "POST", "/greet/v1/execute").status_code == 401
+    assert call(client, "POST", "/greet/v1/execute", token=mint_token()).status_code == 200
+
+
+@pytest.mark.parametrize("value, expected", [("OFF", "off"), (" Log ", "log"), ("Enforce", "enforce")])
+def test_the_mode_ignores_case_and_surrounding_blanks(connector_directory, caplog, value, expected):
+    """
+    Why: the fleet's variables files are hand-edited; a capitalised `OFF` must mean off, not fall to the typo path.
+    Covers: strip and lower-casing, with no warning. Nothing more: unknown values are tested above.
+    """
+    with caplog.at_level(logging.WARNING, logger=module_authentication.__name__):
+        assert ModuleAuthenticator({"WORKFLOWS_MODULES_AUTH_MODE": value}).mode == expected
+
+    assert caplog.records == []
 
 
 def test_log_runs_a_call_without_a_valid_token_and_logs_it(connector_directory, monkeypatch, caplog):
@@ -192,29 +273,59 @@ def test_the_key_set_is_fetched_once_and_an_unknown_key_refetches_it_at_most_onc
     assert connector_directory.key_set_fetches == [AUTH0_DOMAIN]
 
 
-def test_the_mode_comes_from_the_mounted_regional_variables_and_the_environment_wins(connector_directory, monkeypatch):
+def write_regional_file(connector_directory, mode, region="besg"):
     regional_directory = connector_directory.path / "environment_variables" / "regional"
-    regional_directory.mkdir(parents=True)
-    (regional_directory / "variables_prod_besg.env").write_text("SOME_OTHER_VARIABLE=1\nWORKFLOWS_MODULES_AUTH_MODE=enforce\n")
+    regional_directory.mkdir(parents=True, exist_ok=True)
+    (regional_directory / f"variables_prod_{region}.env").write_text(f"SOME_OTHER_VARIABLE=1\nWORKFLOWS_MODULES_AUTH_MODE={mode}\n")
 
-    assert ModuleAuthenticator().mode == "enforce"
-    monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", "log")
-    assert ModuleAuthenticator().mode == "log"
-    monkeypatch.setenv("REGION", "usnv")
-    monkeypatch.delenv("WORKFLOWS_MODULES_AUTH_MODE")
+
+def test_the_mounted_regional_file_sets_the_mode_when_the_environment_does_not(connector_directory):
+    """
+    Why: one edit of the regional file is how Stacksync changes the mode of the whole managed fleet. Covers: the
+    file alone, with `off` (the opposite of the default, so ignoring the file fails) and a file for another region
+    being ignored. Nothing more: precedence is tested separately.
+    """
+    write_regional_file(connector_directory, "off")
+    write_regional_file(connector_directory, "log", region="usnv")
+
     assert ModuleAuthenticator().mode == "off"
 
 
-def test_a_private_app_without_any_setting_is_off(connector_directory, monkeypatch):
-    # a customer's app deployed by the cdk-deployment-service: no ENVIRONMENT, no REGION, no mounted file
+def test_the_regional_file_is_ignored_for_another_region(connector_directory, monkeypatch):
+    """
+    Why: the file name carries environment and region; reading the wrong one would apply another region's mode.
+    Covers: a region with no file falling back to the enforce default while another region's file says off.
+    Nothing more: the file read itself is tested above.
+    """
+    write_regional_file(connector_directory, "off", region="besg")
+    monkeypatch.setenv("REGION", "usnv")
+
+    assert ModuleAuthenticator().mode == "enforce"
+
+
+@pytest.mark.parametrize("file_mode, environment_mode", [("off", "enforce"), ("enforce", "off"), ("enforce", "log")])
+def test_the_environment_variable_wins_over_the_regional_file(connector_directory, monkeypatch, file_mode, environment_mode):
+    """
+    Why: the contract is environment over file, so one service can be switched without touching the shared file.
+    Covers: both directions (file off with env enforce, file enforce with env off) so an inverted precedence fails
+    whichever way it is inverted. Nothing more: the file-only case is tested above.
+    """
+    write_regional_file(connector_directory, file_mode)
+    monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", environment_mode)
+
+    assert ModuleAuthenticator().mode == environment_mode
+
+
+def test_a_private_app_without_any_setting_enforces(connector_directory, monkeypatch):
+    """
+    Why: a private app with no ENVIRONMENT, REGION or file now gets enforce (its deployer must set `off`
+    explicitly); a silent fallback to off would reopen the hole. Covers: no regional file lookup at all.
+    Nothing more: the HTTP behaviour of the default is tested above.
+    """
     monkeypatch.delenv("ENVIRONMENT")
     monkeypatch.delenv("REGION")
 
-    assert ModuleAuthenticator().mode == "off"
-
-
-def test_an_unknown_mode_logs_instead_of_turning_the_check_off_or_refusing_calls(connector_directory):
-    assert ModuleAuthenticator({"WORKFLOWS_MODULES_AUTH_MODE": "enforced"}).mode == "log"
+    assert ModuleAuthenticator().mode == "enforce"
 
 
 @pytest.mark.parametrize(
@@ -357,8 +468,10 @@ def test_a_large_post_refused_with_503_is_read_whole_too(connector_directory, mo
 
 
 @pytest.mark.parametrize("path", ["/../../outside/schema", "/../outside_routes/schema"])
-def test_the_catch_all_schema_route_never_reads_a_schema_outside_the_routes_directory(connector_directory, path):
+def test_the_catch_all_schema_route_never_reads_a_schema_outside_the_routes_directory(connector_directory, monkeypatch, path):
     # ZeroPath on PR #11: the dynamic path was joined to the routes directory unchecked
+    # mode off on purpose: this tests path traversal, and under the enforce default a 401 would hide the 404 check
+    monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", "off")
     for directory in (connector_directory.path / "outside", connector_directory.path / "src" / "outside_routes"):
         directory.mkdir(parents=True)
         (directory / "schema.json").write_text(json.dumps({"secret": "outside the routes directory"}))

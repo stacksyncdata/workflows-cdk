@@ -94,10 +94,13 @@ def test_a_missing_deploy_variable_answers_503_on_cloud_run_only(connector_direc
 
 
 
-def test_a_schema_only_connector_is_healthy(connector_directory):
+def test_a_schema_only_connector_is_healthy(connector_directory, monkeypatch):
     """Why: a module with only a schema.json is served by register_schema_routes, so the "no module" check must
     not block it (Greptile found it did). Covers the schema-only shape alone, which the template connector (it
-    has a route.py) cannot. Add no more: an empty routes directory is the 503 test above."""
+    has a route.py) cannot. Auth mode is set to `off` here (per test, via monkeypatch) because the enforce default
+    would 401 the tokenless schema GET, which is not what this test is about; the default itself is pinned in
+    test_module_authentication.py. Add no more: an empty routes directory is the 503 test above."""
+    monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", "off")
     (connector_directory.path / "src" / "modules" / "greet" / "v1" / "route.py").unlink()
     client = build_connector()[0]
     assert client.get("/greet/v1/schema").status_code == 200

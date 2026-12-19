@@ -5,9 +5,10 @@ Stacksync's services (the workflow engine, frontend-logics, genies) call a manag
 modules machine token, an Auth0 RS256 JWT, in `Authorization: Bearer <token>`. The mode says what a call without a
 valid token gets:
 
-- off: nothing is checked (the default, and what a customer's private app runs with);
+- off: nothing is checked (set it explicitly: apps deployed outside Stacksync's infrastructure, such as a
+  customer's private app, never get the regional file or a token, and so do local runs without a token);
 - log: the call runs and is logged, to find callers that send no token before enforcing;
-- enforce: the call is refused with 401.
+- enforce (the default): the call is refused with 401, so a forgotten setting never leaves a module open.
 
 The mode and the Auth0 settings are read from the environment, then from the regional variables file Stacksync
 mounts on its managed connectors only (environment_variables/regional/variables_<environment>_<region>.env), so one
@@ -107,11 +108,11 @@ class ModuleAuthenticator:
         """
         if settings is None:
             settings = {**read_regional_variables(), **os.environ}
-        mode = (settings.get(MODE_SETTING_NAME) or OFF_MODE).strip().lower()
+        mode = (settings.get(MODE_SETTING_NAME) or ENFORCE_MODE).strip().lower()
         if mode not in MODES:
-            # a typo must neither turn the check off without a word nor refuse every call: the calls are logged
-            logger.warning(f"Module authentication: unknown {MODE_SETTING_NAME} {mode!r}, using {LOG_MODE!r}")
-            mode = LOG_MODE
+            # fail closed: a typo must never turn the check off or leave a module open
+            logger.warning(f"Module authentication: unknown {MODE_SETTING_NAME} {mode!r}, using {ENFORCE_MODE!r}")
+            mode = ENFORCE_MODE
         self.mode = mode
         default_domain, default_audience = DEFAULT_AUTH0_SETTINGS_BY_ENVIRONMENT[get_environment()]
         self.auth0_domain = settings.get(AUTH0_DOMAIN_SETTING_NAME) or default_domain
