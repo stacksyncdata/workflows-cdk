@@ -143,8 +143,9 @@ def load_context_file(file_path: str) -> str | None:
 
     Callers return HTTP 404 for ``None`` so a missing ``context.md`` is a proper
     not-found rather than a silent empty string. Context is static markdown served
-    as-is, read per request so edits show up on the next fetch; the path is derived
-    from the module layout, never from request input.
+    as-is, read per request so edits show up on the next fetch. The catch-all
+    /context route builds the path from the request, so it checks the path stays
+    inside the routes directory before calling this.
     """
     if not os.path.isfile(file_path):
         return None
@@ -929,10 +930,17 @@ class Router:
         reaches here instead of a stack-trace 404: it returns a clean HTTP 404 JSON
         body (``module_context: null`` + error) so a missing file is a known state.
         """
-        context_file = os.path.join(
-            os.getcwd(), self.routes_directory, dynamic_path, "context.md"
+        routes_directory = os.path.realpath(
+            os.path.join(os.getcwd(), self.routes_directory)
         )
-        content = load_context_file(context_file)
+        context_file = os.path.realpath(
+            os.path.join(routes_directory, dynamic_path, "context.md")
+        )
+        # A path climbing out of the routes directory ("..", an encoded slash, an absolute path, a symlink) is not a module
+        is_inside_routes_directory = (
+            os.path.commonpath([routes_directory, context_file]) == routes_directory
+        )
+        content = load_context_file(context_file) if is_inside_routes_directory else None
         if content is None:
             return Response(
                 data={
