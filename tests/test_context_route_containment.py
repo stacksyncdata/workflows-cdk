@@ -61,3 +61,15 @@ def test_a_modules_own_context_is_still_served(client):
 
     assert response.status_code == 200
     assert response.get_json()["data"]["module_context"] == "module context"
+
+
+def test_a_context_added_after_startup_is_served_by_the_catch_all(client):
+    # Written after the Router registered its routes, so only the catch-all can answer it
+    late_module = Path("src/modules/lookup/v2")
+    late_module.mkdir(parents=True)
+    (late_module / "context.md").write_text("added later")
+
+    response = client.get("/lookup/v2/context")
+
+    assert response.status_code == 200
+    assert response.get_json()["data"]["module_context"] == "added later"
