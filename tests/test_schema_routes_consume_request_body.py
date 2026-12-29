@@ -55,6 +55,9 @@ def app_with_file_only_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         "  routes_directory: src/modules\n"
     )
     monkeypatch.setenv("ENVIRONMENT", "dev")
+    # mode off on purpose: these tests are about draining the body of an answered call; under the enforce default
+    # the call would be refused with 401 (the refusal's own draining is tested in test_module_authentication.py)
+    monkeypatch.setenv("WORKFLOWS_MODULES_AUTH_MODE", "off")
     monkeypatch.chdir(tmp_path)
     app = Flask(__name__)
     Router(app)

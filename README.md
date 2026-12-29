@@ -158,11 +158,13 @@ my-workflow-connector/
 
 Stacksync's services call a managed connector with the workflows modules token (`Authorization: Bearer <token>`, an
 Auth0 RS256 JWT). `WORKFLOWS_MODULES_AUTH_MODE` says what a call to a module route (its `execute`, `content`, `schema`
-and other router routes) gets without a valid token:
+and other router routes) gets without a valid token. It defaults to `enforce`, so a forgotten setting never leaves a
+module open. An unknown value also enforces:
 
-- `off` (default): nothing is checked;
+- `off`: nothing is checked. Set it explicitly for apps deployed outside Stacksync's infrastructure (customer private
+  apps never get the regional file or a token) and for local runs without a token;
 - `log`: the call runs and is logged;
-- `enforce`: the call is refused with 401 (503 when Auth0's keys cannot be fetched).
+- `enforce` (default): the call is refused with 401 (503 when Auth0's keys cannot be fetched).
 
 The core routes (`/`, `/health`, `/app-config`, `/modules-list`, `/routes`), the `context.md` documents (`/context`) and routes added on the Flask app itself are
 never checked. The mode, `WORKFLOWS_MODULES_AUTH0_DOMAIN` and `WORKFLOWS_MODULES_AUTH0_AUDIENCE` (defaulting to the
